@@ -70,11 +70,180 @@ static int32_t RD_CALL NoRealmValidateJoin(void * pUser, const rd_join_request *
     return 0;
 }
 
+/* ---------------------------------------------------------------------------------------
+ * d2rvs authored patch (rediv1330): a one-character realm.
+ *
+ * Enough of a realm for one player to enter a game on this host: every join is admitted
+ * under the account "rediv1330", the character comes from a .d2s file (D2HOST_CHAR), saves
+ * go to D2HOST_SAVEDIR, and the host keeps one game open and writes its id, which the
+ * client sends in its 0x68 logon, to D2HOST_TOKEN_FILE. The game is named rediv<n>, its
+ * difficulty is D2HOST_DIFFICULTY and its expansion, hardcore and ladder flags are the
+ * character's. Off unless D2HOST_CHAR is set: without it the host has no realm.
+ * ------------------------------------------------------------------------------------- */
+#if defined(_WIN32)
+#define HOST_PATH_SEP "\\"
+#define HostStrCaseCmp _stricmp
+#else
+#include <strings.h>
+#define HOST_PATH_SEP "/"
+#define HostStrCaseCmp strcasecmp
+#endif
+
+static uint8_t gaCharSave[RD_CHARACTER_SAVE_MAX];
+static uint32_t gnCharSave = 0; /* 0: no character configured */
+static char gszCharName[RD_CHAR_NAME_MAX];
+static rd_game_id gnOpenGame = 0; /* the open game, 0 when none */
+static double gdGameRetryAt = 0.0;
+static unsigned gnGamesOpened = 0;
+
+static int OneCharLoadFile(void) {
+    char szLine[512];
+    const char * szPath = getenv("D2HOST_CHAR");
+    FILE * pFile;
+    size_t nRead;
+    uint32_t dwSignature = 0;
+    if (!szPath || !*szPath) {
+        return 0;
+    }
+    pFile = fopen(szPath, "rb");
+    if (!pFile) {
+        snprintf(szLine, sizeof(szLine), "realm: D2HOST_CHAR %s: cannot open", szPath);
+        HostLogLine(szLine);
+        return 0;
+    }
+    /* One byte more than a save may have, to tell a save that is too long. */
+    nRead = fread(gaCharSave, 1, sizeof(gaCharSave), pFile);
+    if (nRead == sizeof(gaCharSave) && fgetc(pFile) != EOF) {
+        nRead = 0;
+    }
+    fclose(pFile);
+    if (nRead >= 0x30) {
+        memcpy(&dwSignature, gaCharSave, 4);
+    }
+    if (dwSignature != 0xaa55aa55u) {
+        snprintf(szLine, sizeof(szLine), "realm: D2HOST_CHAR %s: not a usable .d2s (%u bytes)", szPath, (unsigned)nRead);
+        HostLogLine(szLine);
+        return 0;
+    }
+    gnCharSave = (uint32_t)nRead;
+    memcpy(gszCharName, gaCharSave + 0x14, sizeof(gszCharName));
+    gszCharName[sizeof(gszCharName) - 1] = '\0';
+    snprintf(szLine, sizeof(szLine), "realm: character %s from %s, %u bytes, status 0x%02x, class %u", gszCharName, szPath,
+        (unsigned)nRead, gaCharSave[0x24], gaCharSave[0x28]);
+    HostLogLine(szLine);
+    return 1;
+}
+
+static int32_t RD_CALL OneCharValidateJoin(void * pUser, const rd_join_request * pRequest, rd_join_grant * pGrant) {
+    char szLine[128];
+    (void)pUser;
+    snprintf(szLine, sizeof(szLine), "realm: join token %u accepted", (unsigned)pRequest->game_id);
+    HostLogLine(szLine);
+    /* The account the save path reads back. */
+    strcpy(pGrant->account_name, "rediv1330");
+    return 1;
+}
+
+static void RD_CALL OneCharLoadCharacter(void * pUser, const rd_character_request * pRequest) {
+    char szLine[160];
+    const int bKnown = gnCharSave > 0 && pRequest->char_name && !HostStrCaseCmp(pRequest->char_name, gszCharName);
+    (void)pUser;
+    snprintf(szLine, sizeof(szLine), "realm: character %s requested by client %u: %s", pRequest->char_name ? pRequest->char_name : "?",
+        (unsigned)pRequest->client_id, bKnown ? "serving D2HOST_CHAR" : "unknown, refusing");
+    HostLogLine(szLine);
+    if (bKnown) {
+        rd_character_deliver(gpServer, pRequest->request_id, gaCharSave, gnCharSave);
+    } else {
+        rd_character_refuse(gpServer, pRequest->request_id);
+    }
+}
+
+static void RD_CALL OneCharSaveCharacter(void * pUser, const rd_character_save * pSave) {
+    char szLine[640];
+    char szPath[512];
+    const char * szDir = getenv("D2HOST_SAVEDIR");
+    FILE * pFile;
+    (void)pUser;
+    if (!szDir || !*szDir || !pSave->char_name || !*pSave->char_name) {
+        snprintf(szLine, sizeof(szLine), "realm: save of %s (account %s, %u bytes) not written%s",
+            pSave->char_name ? pSave->char_name : "?", pSave->account_name ? pSave->account_name : "?", (unsigned)pSave->size,
+            szDir && *szDir ? "" : " (no D2HOST_SAVEDIR)");
+        HostLogLine(szLine);
+        return;
+    }
+    snprintf(szPath, sizeof(szPath), "%s" HOST_PATH_SEP "%s.d2s", szDir, pSave->char_name);
+    pFile = fopen(szPath, "wb");
+    if (!pFile) {
+        snprintf(szLine, sizeof(szLine), "realm: save of %s: cannot write %s", pSave->char_name, szPath);
+        HostLogLine(szLine);
+        return;
+    }
+    fwrite(pSave->data, 1, pSave->size, pFile);
+    fclose(pFile);
+    snprintf(szLine, sizeof(szLine), "realm: saved %s (%u bytes) to %s", pSave->char_name, (unsigned)pSave->size, szPath);
+    HostLogLine(szLine);
+}
+
+static void RD_CALL OneCharGameClosed(void * pUser, const rd_game_closed * pGame) {
+    (void)pUser;
+    if (pGame->game_id == gnOpenGame) {
+        gnOpenGame = 0;
+    }
+}
+
+/* Keeps one game open: the engine destroys an empty game after its cleanup window, and the
+ * host then opens a new one and writes its id. A failed create is retried every 5 s. */
+static void OneCharEnsureGame(void) {
+    char szLine[160];
+    char szName[RD_GAME_NAME_MAX];
+    rd_game_info tInfo;
+    rd_game_params tParams;
+    rd_game_id nGameId = 0;
+    rd_result nResult;
+    const uint8_t nStatus = gaCharSave[0x24];
+    const char * szDifficulty = getenv("D2HOST_DIFFICULTY");
+    const char * szTokenFile;
+    if (gnOpenGame && rd_game_get(gpServer, gnOpenGame, &tInfo) == RD_OK) {
+        return;
+    }
+    gnOpenGame = 0;
+    if (gdGameRetryAt > 0.0 && NowSeconds() < gdGameRetryAt) {
+        return;
+    }
+    gdGameRetryAt = NowSeconds() + 5.0;
+    snprintf(szName, sizeof(szName), "rediv%u", ++gnGamesOpened);
+    memset(&tParams, 0, sizeof(tParams));
+    tParams.name = szName;
+    tParams.difficulty = szDifficulty ? (uint32_t)atoi(szDifficulty) & 3 : 0;
+    tParams.expansion = (nStatus & RD_STATUS_EXPANSION) ? 1 : 0;
+    tParams.hardcore = (nStatus & RD_STATUS_HARDCORE) ? 1 : 0;
+    tParams.ladder = (nStatus & RD_STATUS_LADDER) ? 1 : 0;
+    nResult = rd_game_create(gpServer, &tParams, &nGameId);
+    snprintf(szLine, sizeof(szLine), "realm: game %s %s, difficulty %u, token %u", szName,
+        nResult == RD_OK ? "open" : rd_result_string(nResult), (unsigned)tParams.difficulty, (unsigned)nGameId);
+    HostLogLine(szLine);
+    if (nResult != RD_OK) {
+        return;
+    }
+    gnOpenGame = nGameId;
+    szTokenFile = getenv("D2HOST_TOKEN_FILE");
+    if (szTokenFile && *szTokenFile) {
+        FILE * pFile = fopen(szTokenFile, "w");
+        if (pFile) {
+            fprintf(pFile, "%u\n", (unsigned)nGameId);
+            fclose(pFile);
+        }
+    }
+}
+
 static int32_t RD_CALL OnTick(void * pUser) {
     (void)pUser;
     if (gdExitAt > 0.0 && NowSeconds() >= gdExitAt) {
         HostLogLine("-exitafter reached");
         return 1;
+    }
+    if (gnCharSave) {
+        OneCharEnsureGame();  /* d2rvs authored patch (rediv1330) */
     }
     return 0;
 }
@@ -181,9 +350,24 @@ int main(int argc, char ** argv) {
     rd_server_config_init(&tConfig);
     tConfig.engine_args = szArgs;
     tConfig.log = &OnLog;
+    /* d2rvs authored patch (rediv1330): D2HOST_PORT=<port> listens there instead of on 4000,
+     * so the host can run beside a game server that already holds 4000. */
+    {
+        const char * szPort = getenv("D2HOST_PORT");
+        const long nPort = szPort ? strtol(szPort, NULL, 10) : 0;
+        if (nPort > 0 && nPort < 65536) {
+            tConfig.listen_port = (uint16_t)nPort;
+        }
+    }
     memset(&tRealm, 0, sizeof(tRealm));
     tRealm.validate_join = &NoRealmValidateJoin;
     tRealm.on_tick = &OnTick;
+    if (OneCharLoadFile()) {  /* d2rvs authored patch (rediv1330) */
+        tRealm.validate_join = &OneCharValidateJoin;
+        tRealm.load_character = &OneCharLoadCharacter;
+        tRealm.save_character = &OneCharSaveCharacter;
+        tRealm.on_game_close = &OneCharGameClosed;
+    }
 
     nResult = rd_server_create(&tConfig, &tRealm, &gpServer);
     if (nResult != RD_OK) {
