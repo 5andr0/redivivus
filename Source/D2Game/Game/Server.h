@@ -330,6 +330,14 @@ void __stdcall _TableNullSub24(uint32_t dwArg1, uint32_t dwArg2, uint32_t dwArg3
 uint8_t * Unreferenced_0052bfc0();
 int Unreferenced_0052bfe0();
 uint32_t __fastcall SERVER_IsTokenValid(uint16_t nToken);
+#if defined(D2_TARGET_SERVER)
+// d2rvs authored patch (rediv1330): the host's realm link hands the realm its own game ids,
+// and the client's GAMELOGON carries that id. The map turns it back into the engine's token
+// (0 when the id is not one the host issued). Without a map the token passes unchanged.
+typedef uint16_t (__fastcall *fnSrvJoinTokenMap)(uint16_t nToken);
+void __fastcall SERVER_SetJoinTokenMap(fnSrvJoinTokenMap pfnMap);
+uint16_t __fastcall SERVER_MapJoinToken(uint16_t nToken);
+#endif
 void __stdcall SetupAsBnetServer(struct D2BattleNetEventCallbackTable * pBnetCallbacks);
 void __stdcall QSERVER_PutNewGameOnTokenList(uint32_t dwGameToken, uint16_t nToken);
 // Allocates a 16-bit server token from the global 1024-slot token array. Locks csTokenHash critical section, increments QServerNextToken_Maybe (wraps at 0x400), scans for first unused slot (value == 0), marks it as allocated (0xffffffff), and returns the token. If all slots occupied, returns without allocating (upper 16 bits zero).

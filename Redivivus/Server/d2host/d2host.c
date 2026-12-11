@@ -25,6 +25,7 @@
 #include <time.h>
 
 #include "redivivus/server.h"
+#include "../RealmLink.h"  /* d2rvs authored patch (rediv1330) */
 
 static rd_server * gpServer = NULL;
 static double gdExitAt = 0.0; /* seconds on the monotonic-enough clock below, 0: never */
@@ -236,13 +237,40 @@ static void OneCharEnsureGame(void) {
     }
 }
 
+static int gbRealmLink = 0; /* d2rvs authored patch (rediv1330): RealmLink.h answers the realm */
+
+/* d2rvs authored patch (rediv1330): D2HOST_STOP_FILE=<path> stops the host like Ctrl-C when
+ * that file appears (a detached or service host has no console to signal). Checked once a
+ * second. */
+static int StopFileFound(void) {
+    static double dNextCheck = 0.0;
+    const char * szStopFile = getenv("D2HOST_STOP_FILE");
+    FILE * pFile;
+    if (!szStopFile || !*szStopFile || NowSeconds() < dNextCheck) {
+        return 0;
+    }
+    dNextCheck = NowSeconds() + 1.0;
+    pFile = fopen(szStopFile, "rb");
+    if (!pFile) {
+        return 0;
+    }
+    fclose(pFile);
+    HostLogLine("stop file found");
+    return 1;
+}
+
 static int32_t RD_CALL OnTick(void * pUser) {
     (void)pUser;
     if (gdExitAt > 0.0 && NowSeconds() >= gdExitAt) {
         HostLogLine("-exitafter reached");
         return 1;
     }
-    if (gnCharSave) {
+    if (StopFileFound()) {
+        return 1;
+    }
+    if (gbRealmLink) {
+        RealmLink_Tick();
+    } else if (gnCharSave) {
         OneCharEnsureGame();  /* d2rvs authored patch (rediv1330) */
     }
     return 0;
@@ -362,16 +390,40 @@ int main(int argc, char ** argv) {
     memset(&tRealm, 0, sizeof(tRealm));
     tRealm.validate_join = &NoRealmValidateJoin;
     tRealm.on_tick = &OnTick;
-    if (OneCharLoadFile()) {  /* d2rvs authored patch (rediv1330) */
+    if (RealmLink_Configure(tConfig.listen_port, &tRealm)) {  /* d2rvs authored patch (rediv1330) */
+        gbRealmLink = 1;
+        /* The realm's game edge greets the client with its own 0xAF00 and drops the server's,
+         * so the stream after it is raw. Every client arrives from the edge's address, so the
+         * per-address limit is raised (the client's open host sets 8). */
+        tConfig.raw_stream = 1;
+        tConfig.connections_per_ip = 64;
+    } else if (OneCharLoadFile()) {  /* d2rvs authored patch (rediv1330) */
         tRealm.validate_join = &OneCharValidateJoin;
         tRealm.load_character = &OneCharLoadCharacter;
         tRealm.save_character = &OneCharSaveCharacter;
         tRealm.on_game_close = &OneCharGameClosed;
     }
+    /* d2rvs authored patch (rediv1330): D2HOST_NOCOMPRESS=1 (or 0) sends the stream raw (or
+     * compressed) in any mode; D2HOST_PER_IP=<n> sets the connections one address may hold. */
+    {
+        const char * szNoCompress = getenv("D2HOST_NOCOMPRESS");
+        const char * szPerIp = getenv("D2HOST_PER_IP");
+        if (szNoCompress && *szNoCompress) {
+            tConfig.raw_stream = szNoCompress[0] == '1' ? 1 : 0;
+        }
+        if (szPerIp && *szPerIp) {
+            tConfig.connections_per_ip = (int32_t)strtol(szPerIp, NULL, 10);
+        }
+    }
 
     nResult = rd_server_create(&tConfig, &tRealm, &gpServer);
     if (nResult != RD_OK) {
         fprintf(stderr, "d2host: %s\n", rd_result_string(nResult));
+        free(szArgs);
+        return 1;
+    }
+    if (gbRealmLink && !RealmLink_Start(gpServer)) {  /* d2rvs authored patch (rediv1330) */
+        rd_server_destroy(gpServer);
         free(szArgs);
         return 1;
     }
@@ -386,6 +438,9 @@ int main(int argc, char ** argv) {
 #else
     SetStopSignals(0);
 #endif
+    if (gbRealmLink) {
+        RealmLink_Stop();  /* d2rvs authored patch (rediv1330): after the shutdown saves */
+    }
     rd_server_destroy(gpServer);
     free(szArgs);
     if (nResult != RD_OK) {

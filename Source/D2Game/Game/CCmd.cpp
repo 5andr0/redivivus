@@ -103,6 +103,11 @@ void __fastcall NET_D2GS_SERVER_ProcessClientMessage_GameSetup(D2GSClientMsgEnve
         uint32_t dwJoinParam3;
         uint32_t dwJoinParam2;
         szCharName[0] = '\0';
+#if defined(D2_TARGET_SERVER)
+        // d2rvs authored patch (rediv1330): the realm's game id back to the engine's token,
+        // before the checks and the join index the token table with it.
+        ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nGameToken = Server::SERVER_MapJoinToken(((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nGameToken);
+#endif
         if (Server::NET_D2GS_SERVER_IsValidChecks(nClientId, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nGameToken, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nCharClass, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.szCharName, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwGameHash, szCharName, &nValidCheckResult, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nLanguage, &dwJoinParam3, &dwJoinParam2, &dwJoinParam0, &dwJoinParam1, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwClientVersion)) {
           Server::NET_D2GS_SERVER_SrvJoinGame(nClientId, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nGameToken, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nCharClass, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.szCharName, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwGameHash, szCharName, nValidCheckResult, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nLanguage, dwJoinParam3, dwJoinParam2, dwJoinParam0, dwJoinParam1, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwClientVersion);
         }

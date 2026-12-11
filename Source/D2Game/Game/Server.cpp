@@ -314,6 +314,13 @@ int __stdcall FreeServer() {
 // 1.14d mac: 001abcff
 uint32_t __fastcall SERVER_IsTokenValid(uint16_t nToken) {
     uint32_t nResult = 0;
+#if defined(D2_TARGET_SERVER)
+    // d2rvs authored patch (rediv1330): the table has 1024 entries and no bounds check; a
+    // client's token 0 or one above 1024 read outside it.
+    if (nToken == 0 || nToken > 0x400) {
+      return 0;
+    }
+#endif
     EnterCriticalSection(&gQServerGameListCs);
     uint32_t nTokenSlotValue = gaQServerGameTokens[nToken - 1];
     if (nTokenSlotValue && nTokenSlotValue != 0xffffffff) {
@@ -323,6 +330,19 @@ uint32_t __fastcall SERVER_IsTokenValid(uint16_t nToken) {
     LeaveCriticalSection(&gQServerGameListCs);
     return nResult;
 }
+
+#if defined(D2_TARGET_SERVER)
+// d2rvs authored patch (rediv1330): see Server.h.
+static fnSrvJoinTokenMap gpfnSrvJoinTokenMap = nullptr;
+
+void __fastcall SERVER_SetJoinTokenMap(fnSrvJoinTokenMap pfnMap) {
+    gpfnSrvJoinTokenMap = pfnMap;
+}
+
+uint16_t __fastcall SERVER_MapJoinToken(uint16_t nToken) {
+    return gpfnSrvJoinTokenMap ? gpfnSrvJoinTokenMap(nToken) : nToken;
+}
+#endif
 
 // 1.14d mac: 001abe46
 void __stdcall QSERVER_SetGlobalInstance(TSExportTableSync<::SGAMEDATA, HSGAMEDATA__*, HSGAMEDATALOCK__*, CCritSect, 0>* pQServerState, void * pInitState) {
