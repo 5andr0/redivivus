@@ -397,6 +397,16 @@ int main(int argc, char ** argv) {
          * per-address limit is raised (the client's open host sets 8). */
         tConfig.raw_stream = 1;
         tConfig.connections_per_ip = 64;
+        /* A realm game leaves the realm's list when the engine collects it. The vr1 d2gs
+         * collects a game that has had a player as soon as it is empty; the engine waits up to
+         * 300 s (D2HOST_EMPTY_GAME_MS, Source/D2Game/Game/Server.cpp QSERVER_DispatchAndCleanup). */
+        if (!getenv("D2HOST_EMPTY_GAME_MS")) {
+#if defined(_WIN32)
+            _putenv("D2HOST_EMPTY_GAME_MS=0");
+#else
+            setenv("D2HOST_EMPTY_GAME_MS", "0", 0);
+#endif
+        }
     } else if (OneCharLoadFile()) {  /* d2rvs authored patch (rediv1330) */
         tRealm.validate_join = &OneCharValidateJoin;
         tRealm.load_character = &OneCharLoadCharacter;

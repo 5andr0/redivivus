@@ -111,6 +111,19 @@ void __fastcall NET_D2GS_SERVER_ProcessClientMessage_GameSetup(D2GSClientMsgEnve
         if (Server::NET_D2GS_SERVER_IsValidChecks(nClientId, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nGameToken, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nCharClass, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.szCharName, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwGameHash, szCharName, &nValidCheckResult, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nLanguage, &dwJoinParam3, &dwJoinParam2, &dwJoinParam0, &dwJoinParam1, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwClientVersion)) {
           Server::NET_D2GS_SERVER_SrvJoinGame(nClientId, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nGameToken, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nCharClass, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.szCharName, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwGameHash, szCharName, nValidCheckResult, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nLanguage, dwJoinParam3, dwJoinParam2, dwJoinParam0, dwJoinParam1, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwClientVersion);
         }
+#if defined(D2_TARGET_SERVER)
+        // d2rvs authored patch (rediv1330): the reconstruction has no failure branch here. D2MOO
+        // (CCmd.cpp D2CLTSYS_JOINGAME) logs "[HACKLIST] ProcessCltSysMessage(D2CLTSYS_JOINGAME)" and calls
+        // GAME_AbortClientById, which is QSERVER_ClientDisconnectCallback in this tree. Its hack-list close
+        // does nothing while the QServer hack mode is off (the host turns it off, as the vr1 d2gs does), so
+        // the refused client's connection is closed directly: it sees the close at once instead of waiting
+        // for its own time-out.
+        else {
+          Server::SRVLog(3, "[HACKLIST]  ProcessCltSysMessage(D2CLTSYS_JOINGAME)");
+          Server::QSERVER_ClientDisconnectCallback(nClientId, (char *)".\\GAME\\CCmd.cpp", __LINE__);
+          D2Net::Game::Server::QSERVER_KillConnection(nClientId);
+        }
+#endif
         break;
       }
 
